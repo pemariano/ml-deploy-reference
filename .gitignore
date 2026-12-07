@@ -227,3 +227,15 @@ copilot-instructions.md
 
 # Output of `aws lambda invoke` / local smoke tests
 response.json
+
+# Local MLflow store and local model store
+mlruns/
+mlartifacts/
+mlflow.db
+model_store/
+
+# Local agent tooling (skills, Claude Code settings)
+.agents/
+.claude/
+skills-lock.json
+CLAUDE.md
