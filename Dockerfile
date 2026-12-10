@@ -19,10 +19,17 @@ RUN uv export --frozen --no-dev --no-hashes --no-emit-project -o requirements.tx
 COPY app/app.py ./
 COPY src/ ./src/
 
-# Pre-train the model at build time, with the same libraries used at runtime.
-# In production, prefer loading the artifact from S3 via MODEL_PATH.
-ENV MODEL_PATH=${LAMBDA_TASK_ROOT}/model.joblib
-RUN python -c "from src.model import train; train(); print('Placeholder model trained successfully.')"
+# The function loads the champion model from a model store, set by MODEL_STORE_URI.
+# By default the store is a folder inside the image, with a placeholder model trained at
+# build time with the same libraries used at runtime (INCLUDE_PLACEHOLDER_MODEL=true). Local
+# runs and CI use it, so the container works without AWS.
+# The AWS deploy sets INCLUDE_PLACEHOLDER_MODEL=false, so the image holds no model at all, and
+# sets MODEL_STORE_URI=s3://<bucket> on the function: it then loads the champion from S3.
+ARG INCLUDE_PLACEHOLDER_MODEL=true
+ENV MODEL_STORE_URI=file://${LAMBDA_TASK_ROOT}/model_store
+RUN if [ "$INCLUDE_PLACEHOLDER_MODEL" = "true" ]; then \
+        python -m src.model.placeholder; \
+    fi
 
 # Handler: file.function
 CMD ["app.handler"]
