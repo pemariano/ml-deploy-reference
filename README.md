@@ -41,41 +41,41 @@ flowchart LR
 ```mermaid
 flowchart TB
     Browser["Browser<br/>(any IP)"]
-    Deployer["Laptop or GitHub runner<br/>(make deploy)"]
+    Deployer["make deploy<br/>(laptop or CI)"]
     Client["Client"]
 
-    subgraph AWS["AWS account, one region"]
-        subgraph VPC["Default VPC (172.31.0.0/16), created by AWS with the account"]
+    subgraph AWS["AWS region"]
+        subgraph VPC["Default VPC"]
             IGW["Internet gateway"]
-            subgraph Subnets["Default subnets, one per availability zone (route to the internet gateway)"]
-                EC2["EC2 t4g.small: MLflow server, port 5000<br/>public IP<br/>SG mlflow-server-sg: 5000 open to 0.0.0.0/0"]
-                RDS[("RDS PostgreSQL, port 5432<br/>no public IP<br/>SG mlflow-db-sg: only from mlflow-server-sg")]
+            subgraph Subnets["Default subnets"]
+                EC2["EC2: MLflow<br/>port 5000<br/>public IP<br/>mlflow-server-sg<br/>open to any IP"]
+                RDS[("PostgreSQL (RDS)<br/>port 5432<br/>no public IP<br/>mlflow-db-sg<br/>only from the server")]
             end
         end
 
-        subgraph Regional["Regional services, outside any VPC of yours"]
-            S3[("S3 bucket<br/>models/ and mlflow-artifacts/")]
-            SSM["SSM Parameter Store<br/>database password"]
+        subgraph Regional["Outside the VPC"]
+            S3[("S3 bucket<br/>models and artifacts")]
+            SSM["SSM<br/>DB password"]
             ECR[("ECR<br/>container image")]
             URL["Function URL<br/>(HTTPS)"]
-            Lambda["Lambda function<br/>(runs in a network managed by AWS)"]
+            Lambda["Lambda function"]
         end
     end
 
     Browser -->|"HTTP :5000"| IGW
-    Deployer -->|"HTTP :5000: log runs, promote"| IGW
+    Deployer -->|"log and promote"| IGW
     IGW --> EC2
     EC2 -->|":5432"| RDS
     EC2 -->|"instance role"| S3
     EC2 -->|"instance role"| SSM
     Deployer -->|"publish champion"| S3
     Deployer -->|"docker push"| ECR
-    ECR -->|"image, at deploy time"| Lambda
+    ECR -->|"image"| Lambda
     Client -->|"POST features"| URL --> Lambda
-    Lambda -->|"execution role, cold start"| S3
+    Lambda -->|"cold start"| S3
 ```
 
-Only the MLflow server and its database live in a VPC: the account's default VPC, so the scripts create no VPC, subnet, route table or gateway. Both use the default subnets, which have a route to the internet gateway. What makes the database private is that it has no public IP and its security group only accepts the MLflow server's group. S3, SSM, ECR and Lambda are regional services: they are reached through public AWS endpoints and protected by IAM, not by the network. The Lambda is not attached to any VPC, so it reaches S3 directly and cannot reach the database or the MLflow server, which it never needs.
+Only the MLflow server and its database live in a VPC: the account's default VPC (172.31.0.0/16, created by AWS with the account), so the scripts create no VPC, subnet, route table or gateway. Both use the default subnets, which have a route to the internet gateway. What makes the database private is that it has no public IP and its security group only accepts the MLflow server's group. S3, SSM, ECR and Lambda are regional services: they are reached through public AWS endpoints and protected by IAM, not by the network. The Lambda is not attached to any VPC, so it reaches S3 directly and cannot reach the database or the MLflow server, which it never needs.
 
 The Lambda never talks to MLflow: training and serving only meet in S3. [docs/mlflow-model-lifecycle.md](docs/mlflow-model-lifecycle.md) explains the flow, the network and how to swap the champion.
 
@@ -104,7 +104,7 @@ Not every choice here would be right in production. They are split in two groups
 - **Client errors and server errors are kept apart.** Input is validated before inference (finite numbers, and the number of features read from the model itself) and bad input returns 400 with a useful message. Internal failures return a generic 500, with the detail only in the logs, so nothing internal leaks to the caller.
 - **Training and serving are decoupled through a model store.** In AWS the store is an S3 bucket, and on a laptop it is a folder, behind one small interface. Training publishes an immutable file per model version and then a small pointer (`champion.json`). Writing one object is atomic, so a cold start never reads a half-updated model, and a rollback is just a pointer to an older version. The function needs read access to one prefix and nothing else, and an MLflow outage cannot take the API down.
 - **The champion is chosen by a metric, not by hand.** Every candidate is trained on the same data split, logged to MLflow and registered. The best run among all runs (including earlier trainings) gets the `champion` alias, so a new candidate only takes over if it beats the current one.
-- **No long-lived cloud credentials.** CD uses GitHub's OIDC tokens, and the AWS role only accepts tokens from this repository on the `main` branch.
+- **No long-lived cloud credentials.** CD uses GitHub's OIDC tokens, and the AWS role only accepts tokens from this repository. Branches other than `main` deploy to separate `-test` resources. This is a study-project shortcut, and [the guide](docs/deploy-to-aws.md#55-test-a-branch-without-touching-the-main-environment) explains how it should be done in a real project (separate accounts and roles per environment, GitHub Environments, approval for production).
 - **Idempotent deploy scripts.** Every step checks what already exists, so running it again updates instead of failing, and changing the function URL's auth type also fixes the permissions that go with it.
 - **Reproducible builds.** Dependencies come from `uv.lock`, the `uv` image is pinned, and the pre-commit hook uses the same `ruff` version as CI.
 - **Automated gates around the deploy.** CI runs lint, tests and a smoke test of the real image. CD runs the tests before deploying, and a post-deploy smoke test fails the run unless the function returns 200 with a prediction.

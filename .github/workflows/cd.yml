@@ -47,7 +47,11 @@ jobs:
       AWS_REGION: ${{ inputs.aws_region }}
       LAMBDA_ARCHITECTURE: ${{ inputs.arch }}
       FUNCTION_URL_AUTH_TYPE: ${{ inputs.auth_type }}
-      LAMBDA_FUNCTION_NAME: mlops-model # also used by the smoke test below
+      # Any branch other than main gets its own "-test" resources, so testing a branch never touches
+      # the main environment. Lowercase only: ECR and S3 reject uppercase names.
+      LAMBDA_FUNCTION_NAME: ${{ github.ref == 'refs/heads/main' && 'mlops-model' || 'mlops-model-test' }} # also used by the smoke test below
+      ECR_REPOSITORY_NAME: ${{ github.ref == 'refs/heads/main' && 'mlops-model' || 'mlops-model-test' }}
+      LAMBDA_ROLE_NAME: ${{ github.ref == 'refs/heads/main' && 'mlops-model-lambda-role' || 'mlops-model-test-lambda-role' }}
 
     steps:
       - name: Checkout

@@ -170,11 +170,11 @@ GITHUB_REPO=<owner>/<repo> ./scripts/setup_github_oidc.sh
 The script creates two things:
 
 1. An **OIDC identity provider**, which tells AWS to trust tokens issued by GitHub Actions.
-2. An **IAM role** (`github-actions-mlops-deploy`) whose trust policy only accepts tokens from **your repository, running on the `main` branch**. Other repositories, forks and branches are rejected.
+2. An **IAM role** (`github-actions-mlops-deploy`) whose trust policy only accepts tokens from **your repository, running on the `main` branch** (see [5.5](#55-test-a-branch-without-touching-the-main-environment) to accept other branches). Other repositories and forks are rejected.
 
 It prints the **Role ARN** at the end, in the form `arn:aws:iam::<account-id>:role/github-actions-mlops-deploy`.
 
-> The role is given `AdministratorAccess` to keep this sandbox setup simple, because the deploy creates IAM roles. The protection is the trust policy above. To narrow it, pass your own policy with `CI_POLICY_ARN=<arn>`. To trust a branch other than `main`, pass `DEPLOY_BRANCH=<branch>`.
+> The role is given `AdministratorAccess` to keep this sandbox setup simple, because the deploy creates IAM roles. The protection is the trust policy above. To narrow it, pass your own policy with `CI_POLICY_ARN=<arn>`. To trust a branch other than `main`, pass `DEPLOY_BRANCH=<branch>`; to trust every branch of your repository, pass `DEPLOY_BRANCH='*'`.
 
 The script is safe to run again: it reuses what exists and refreshes the trust policy.
 
@@ -207,6 +207,34 @@ gh workflow run cd.yml -f action=deploy -f aws_region=us-east-1 -f arch=arm64 -f
 A `deploy` run does this, in order: runs the tests, signs in to AWS with OIDC, builds and pushes the image, creates or updates the function, and **invokes it as a smoke test** that fails the run unless it returns `200` with a `prediction`. A `destroy` run deletes everything without asking for confirmation, because starting the workflow by hand is the confirmation.
 
 **About the architecture.** The GitHub runner is `x86_64`. With `arch=arm64` it builds the image under QEMU emulation, which works but is slower. If you mostly deploy from GitHub Actions, using `x86_64` everywhere avoids the emulation. Keep the same architecture between deploys: the scripts only set it when the function is created, so changing it later means destroying and recreating the function.
+
+### 5.5 Test a branch without touching the main environment
+
+The workflow names every resource after the branch it runs on. On `main` the names are the usual ones (`mlops-model`, ...). On any other branch they get a `-test` suffix (`mlops-model-test`, `mlops-model-test-lambda-role`, `mlops-model-test-mlflow-db`, the bucket, and so on), so a test deploy lives next to the main one and never changes it.
+
+One time, allow the other branches to assume the role:
+
+```bash
+GITHUB_REPO=<owner>/<repo> DEPLOY_BRANCH='*' ./scripts/setup_github_oidc.sh
+```
+
+Then, for each test:
+
+1. Push your branch.
+2. **Actions → CD (manual) → Run workflow**, choose your branch in "Use workflow from", and run `deploy` (or `deploy-test-destroy`).
+3. Test the function and the MLflow UI.
+4. Run `destroy` **from the same branch**. Running it from `main` would delete the main environment instead.
+5. Open the pull request, merge, and deploy from `main`.
+
+All branches share the single `-test` environment, so only test one branch at a time.
+
+> **Why this is a shortcut.** This is a study project, so the separation is only by name. The role has `AdministratorAccess` and trusts every branch, which means the code of any branch could change the main environment too. In a real project I would do this instead:
+>
+> - Use a **separate AWS account** for staging (or at least a role restricted by IAM policy to the staging resources).
+> - Use **one OIDC role per environment**, and `main` only for production.
+> - Use **GitHub Environments** (`staging`, `production`), each with its own `AWS_ROLE_ARN`. The token subject then becomes `repo:<owner>/<repo>:environment:<name>`, so the trust policy must match that format.
+> - Require **manual approval** on the `production` environment.
+> - Promote the same tested version from staging to production, instead of rebuilding it.
 
 ## 6. Test the deployed function
 
@@ -333,7 +361,7 @@ Variables used only by `scripts/setup_github_oidc.sh`:
 |---|---|---|
 | `GITHUB_REPO` | (required) | Your repository as `owner/name` |
 | `CI_ROLE_NAME` | `github-actions-mlops-deploy` | Name of the role GitHub assumes |
-| `DEPLOY_BRANCH` | `main` | Only workflows running on this branch can assume the role |
+| `DEPLOY_BRANCH` | `main` | Only workflows running on this branch can assume the role (`*` accepts every branch of your repository) |
 | `CI_POLICY_ARN` | `arn:aws:iam::aws:policy/AdministratorAccess` | Permissions of that role |
 
 ## 9. Troubleshooting
