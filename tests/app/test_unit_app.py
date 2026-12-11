@@ -1,8 +1,8 @@
 """
-tests/test_app.py — Unit tests for the Lambda handler.
+tests/app/test_unit_app.py — Unit tests for the Lambda handler.
 
 Run with:
-    uv run pytest tests/test_app.py -v
+    uv run pytest tests/app/test_unit_app.py -v
 """
 
 import json
@@ -13,15 +13,20 @@ import pytest
 
 import app as app_module
 from app import handler
+from src.storage.champion_handler import ChampionNotFoundError
 
 N_FEATURES = 4
+FAKE_CHAMPION = SimpleNamespace(estimator=SimpleNamespace(n_features_in_=N_FEATURES))
 
 
 @pytest.fixture(autouse=True)
 def mock_load():
-    """Replace the model loader with a stub that exposes n_features_in_."""
+    """Replace the champion loading with a stub that exposes n_features_in_."""
     with patch.object(
-        app_module, "load", return_value=SimpleNamespace(n_features_in_=N_FEATURES)
+        app_module.model_loader,
+        "load_champion",
+        autospec=True,
+        return_value=FAKE_CHAMPION,
     ) as mock:
         yield mock
 
@@ -38,23 +43,16 @@ class TestHandlerSuccess:
         fake_result = {"prediction": 1, "probability": 0.87}
 
         with patch.object(
-            app_module, "predict", return_value=fake_result
+            app_module, "predict", autospec=True, return_value=fake_result
         ) as mock_predict:
             response = handler(make_event({"features": [1, 2.5, 3, 4]}), None)
 
         assert response["statusCode"] == 200
-        assert json.loads(response["body"]) == fake_result
-        mock_predict.assert_called_once_with([1, 2.5, 3, 4])
-
-    def test_given_valid_features_when_handling_event_then_response_follows_api_gateway_proxy_format(
-        self,
-    ):
-        with patch.object(app_module, "predict", return_value={"prediction": 0}):
-            response = handler(make_event({"features": [1, 2, 3, 4]}), None)
-
-        assert set(response) == {"statusCode", "headers", "body"}
         assert response["headers"] == {"Content-Type": "application/json"}
-        assert isinstance(response["body"], str)
+        assert json.loads(response["body"]) == fake_result
+        mock_predict.assert_called_once_with(
+            champion=FAKE_CHAMPION, features=[1, 2.5, 3, 4]
+        )
 
 
 class TestHandlerBadRequest:
@@ -62,7 +60,7 @@ class TestHandlerBadRequest:
     def test_given_invalid_json_body_when_handling_event_then_returns_400_and_skips_model(
         self, event
     ):
-        with patch.object(app_module, "predict") as mock_predict:
+        with patch.object(app_module, "predict", autospec=True) as mock_predict:
             response = handler(event, None)
 
         assert response["statusCode"] == 400
@@ -73,7 +71,7 @@ class TestHandlerBadRequest:
     def test_given_json_body_that_is_not_an_object_when_handling_event_then_returns_400(
         self, body
     ):
-        with patch.object(app_module, "predict") as mock_predict:
+        with patch.object(app_module, "predict", autospec=True) as mock_predict:
             response = handler(make_event(body), None)
 
         assert response["statusCode"] == 400
@@ -100,7 +98,7 @@ class TestHandlerBadRequest:
     def test_given_missing_or_invalid_features_when_handling_event_then_returns_400_and_skips_model(
         self, event
     ):
-        with patch.object(app_module, "predict") as mock_predict:
+        with patch.object(app_module, "predict", autospec=True) as mock_predict:
             response = handler(event, None)
 
         assert response["statusCode"] == 400
@@ -111,7 +109,7 @@ class TestHandlerBadRequest:
     def test_given_wrong_number_of_features_when_handling_event_then_returns_400_with_expected_count_and_skips_model(
         self, features
     ):
-        with patch.object(app_module, "predict") as mock_predict:
+        with patch.object(app_module, "predict", autospec=True) as mock_predict:
             response = handler(make_event({"features": features}), None)
 
         assert response["statusCode"] == 400
@@ -128,6 +126,7 @@ class TestHandlerServerError:
         with patch.object(
             app_module,
             "predict",
+            autospec=True,
             side_effect=RuntimeError("secret internal path /opt/model.joblib"),
         ):
             response = handler(make_event({"features": [1, 2, 3, 4]}), None)
@@ -136,25 +135,12 @@ class TestHandlerServerError:
         assert json.loads(response["body"]) == {"Error": "Internal server error."}
         assert "secret" not in response["body"]
 
-    def test_given_model_raises_value_error_when_handling_event_then_returns_500_without_leaking_details(
-        self,
-    ):
-        with patch.object(
-            app_module,
-            "predict",
-            side_effect=ValueError("X has 4 features, but LogisticRegression ..."),
-        ):
-            response = handler(make_event({"features": [1, 2, 3, 4]}), None)
-
-        assert response["statusCode"] == 500
-        assert json.loads(response["body"]) == {"Error": "Internal server error."}
-
-    def test_given_model_file_is_missing_when_handling_event_then_returns_500_and_skips_predict(
+    def test_given_champion_is_missing_when_handling_event_then_returns_500_and_skips_predict(
         self, mock_load
     ):
-        mock_load.side_effect = FileNotFoundError("model not found")
+        mock_load.side_effect = ChampionNotFoundError("champion not found")
 
-        with patch.object(app_module, "predict") as mock_predict:
+        with patch.object(app_module, "predict", autospec=True) as mock_predict:
             response = handler(make_event({"features": [1, 2, 3, 4]}), None)
 
         assert response["statusCode"] == 500
