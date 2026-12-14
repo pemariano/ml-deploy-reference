@@ -141,7 +141,7 @@ The first `make deploy` takes about 15 to 20 minutes, mostly waiting for the dat
 | `scripts/steps/07_lambda.sh` | Creates the function from the image, or updates it if it already exists |
 | `scripts/steps/08_function_url.sh` | Creates the HTTPS Function URL (public by default) and prints it |
 
-The number of each step is the order in which they run. One more script is used after the deploy: `scripts/retrain.sh` (`make retrain`) trains new candidates and swaps the champion without rebuilding the image. The last line of the deploy prints the MLflow UI address.
+The number of each step is the order in which they run. One more script is used after the deploy: `scripts/retrain.sh` (`make retrain`) trains new candidates and swaps the champion without rebuilding the image. The deploy ends by printing the MLflow UI address (already in the "Model training" view) and a ready-to-copy `curl` command for the function.
 
 The scripts are idempotent: after changing the code, run `make deploy` again to redeploy. Every script reads its settings from `scripts/common/config.sh`, which you can override with environment variables, for example:
 
@@ -193,7 +193,7 @@ Open **Actions → CD (manual) → Run workflow**, choose the `main` branch and 
 
 | Input | Options | Default | Notes |
 |---|---|---|---|
-| `action` | `deploy` or `destroy` | `deploy` | |
+| `action` | `deploy`, `destroy` or `deploy-test-destroy` | `deploy-test-destroy` | `deploy-test-destroy` destroys everything at the end, also when the deploy fails. To investigate a failure, use `deploy`, so the resources stay up |
 | `aws_region` | any region | `us-east-1` | Use the same region for deploy and destroy |
 | `arch` | `arm64` or `x86_64` | `arm64` | Must match the function that already exists |
 | `auth_type` | `NONE` or `AWS_IAM` | `NONE` | `NONE` makes the Function URL public. It is the default only because this is a study project whose stack is deployed, tested and destroyed within minutes |
@@ -205,6 +205,8 @@ gh workflow run cd.yml -f action=deploy -f aws_region=us-east-1 -f arch=arm64 -f
 ```
 
 A `deploy` run does this, in order: runs the tests, signs in to AWS with OIDC, builds and pushes the image, creates or updates the function, and **invokes it as a smoke test** that fails the run unless it returns `200` with a `prediction`. A `destroy` run deletes everything without asking for confirmation, because starting the workflow by hand is the confirmation.
+
+The log of a `deploy` ends with the MLflow UI address and a `curl` command, with the real Function URL, that you can run from any computer while the stack exists.
 
 **About the architecture.** The GitHub runner is `x86_64`. With `arch=arm64` it builds the image under QEMU emulation, which works but is slower. If you mostly deploy from GitHub Actions, using `x86_64` everywhere avoids the emulation. Keep the same architecture between deploys: the scripts only set it when the function is created, so changing it later means destroying and recreating the function.
 
@@ -382,6 +384,9 @@ Variables used only by `scripts/setup_github_oidc.sh`:
 | Lambda rejects the image (unsupported media type) | Build with `--provenance=false`, which `06_ecr.sh` already does |
 | The function fails to start after deploy | The image architecture does not match the function. Keep `LAMBDA_ARCHITECTURE` the same for build and function, or destroy and recreate it |
 | `MLflow did not become healthy in time` | The server installs itself on first boot. Read what happened with `aws ec2 get-console-output --instance-id <id> --latest --output text`: the usual causes are a package that failed to install or the database not reachable |
+| The MLflow UI shows "Let's improve your agent with MLflow" and no runs | The UI opened in its **GenAI** view. Click **Model training** at the top of the sidebar (the browser remembers it), or open the link the deploy prints, which ends in `?workflowType=machine_learning` |
+| The MLflow UI shows `Request error` / `INTERNAL_ERROR` on the runs page | The server rejects browser requests from origins it does not allow (403 in its log). The server must start with `--cors-allowed-origins`; it is set in `scripts/common/mlflow_server_first_boot.sh.tpl`. Destroy and deploy again so the instance boots with it |
+| `MLflow did not become healthy in time` | Read the server log, which also has MLflow's own output: `aws ec2 get-console-output --instance-id <id> --latest --output text` (the deploy prints the exact command). The instance has no SSH. Run the `deploy` action, not `deploy-test-destroy`, so the instance is still there to read |
 | `Connection timed out` when opening the MLflow UI | The server is still installing itself (first boot takes a few minutes), or the instance was stopped and started, which gives it a new public IP. Look up the current IP of `mlops-model-mlflow` in the EC2 console |
 | The Lambda returns 500 and the logs say `No champion found` | The training step did not publish a champion. Run `./scripts/steps/05_train.sh` and invoke again |
 | The Lambda returns 500 and the logs say `AccessDenied` | The function role cannot read the bucket. Run `./scripts/steps/01_iam.sh` to sync its S3 policy |
