@@ -89,3 +89,10 @@ FUNCTION_URL="$(aws lambda get-function-url-config \
   --query FunctionUrl --output text)"
 
 echo "==> [URL] Done: ${FUNCTION_URL}"
+if [ "$FUNCTION_URL_AUTH_TYPE" = "NONE" ]; then
+  echo "    Try it from any computer (the URL is public until destroy):"
+  echo "    curl -X POST '${FUNCTION_URL}' -H 'Content-Type: application/json' -d '{\"features\": [1.0, 2.0, 3.0, 4.0]}'"
+else
+  echo "    The URL is private (AWS_IAM). Call it with AWS credentials of this account:"
+  echo "    aws lambda invoke --function-name ${LAMBDA_FUNCTION_NAME} --cli-binary-format raw-in-base64-out --payload '{\"body\": \"{\\\"features\\\": [1.0, 2.0, 3.0, 4.0]}\"}' response.json"
+fi
