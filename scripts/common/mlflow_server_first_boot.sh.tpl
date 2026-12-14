@@ -9,9 +9,12 @@ set -euxo pipefail
 
 dnf install -y python3.11 python3.11-pip
 python3.11 -m venv /opt/mlflow
-/opt/mlflow/bin/pip install --no-cache-dir mlflow psycopg2-binary boto3
+# Same MLflow version as the client in uv.lock, so server and client always match.
+/opt/mlflow/bin/pip install --no-cache-dir "mlflow==__MLFLOW_VERSION__" psycopg2-binary boto3
 
 # The database password lives in SSM Parameter Store; the instance role may read it.
+# set +x: without it, the trace prints the password to the console output.
+set +x
 MLFLOW_DB_PASSWORD="$(aws ssm get-parameter \
   --region __AWS_REGION__ \
   --name __MLFLOW_DB_PASSWORD_PARAM__ \
@@ -24,6 +27,7 @@ cat > /etc/mlflow.env <<ENVFILE
 BACKEND_STORE_URI=postgresql://__MLFLOW_DB_USER__:${MLFLOW_DB_PASSWORD}@__MLFLOW_DB_HOST__:__MLFLOW_DB_PORT__/__MLFLOW_DB_NAME__
 ENVFILE
 umask 022
+set -x
 
 # --backend-store-uri    : the PostgreSQL database (runs, params, metrics, model registry).
 # --artifacts-destination: where the server stores artifacts. Clients upload them through
@@ -43,6 +47,9 @@ EnvironmentFile=/etc/mlflow.env
 ExecStart=/opt/mlflow/bin/mlflow server --host 0.0.0.0 --port __MLFLOW_PORT__ --workers 2 --backend-store-uri ${BACKEND_STORE_URI} --artifacts-destination s3://__S3_BUCKET_NAME__/__MLFLOW_ARTIFACTS_PREFIX__ --allowed-hosts "*"
 Restart=always
 RestartSec=5
+# Also send MLflow's output to the console, so `aws ec2 get-console-output` shows its errors.
+StandardOutput=journal+console
+StandardError=journal+console
 
 [Install]
 WantedBy=multi-user.target
