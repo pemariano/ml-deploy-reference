@@ -39,6 +39,9 @@ set -x
 #                          localhost. The public IP is only known after launch, so every
 #                          host is accepted here. The security group opens the port to
 #                          every IP: the UI is public while the stack exists.
+# --cors-allowed-origins "*": the UI page is served from the public IP, and MLflow blocks
+#                          browser requests from any origin but localhost (403 on every
+#                          POST). The server has no login, so this adds no new exposure.
 cat > /etc/systemd/system/mlflow.service <<'UNIT'
 [Unit]
 Description=MLflow tracking server
@@ -47,7 +50,7 @@ Wants=network-online.target
 
 [Service]
 EnvironmentFile=/etc/mlflow.env
-ExecStart=/opt/mlflow/bin/mlflow server --host 0.0.0.0 --port __MLFLOW_PORT__ --workers 2 --backend-store-uri ${BACKEND_STORE_URI} --artifacts-destination s3://__S3_BUCKET_NAME__/__MLFLOW_ARTIFACTS_PREFIX__ --allowed-hosts "*"
+ExecStart=/opt/mlflow/bin/mlflow server --host 0.0.0.0 --port __MLFLOW_PORT__ --workers 2 --backend-store-uri ${BACKEND_STORE_URI} --artifacts-destination s3://__S3_BUCKET_NAME__/__MLFLOW_ARTIFACTS_PREFIX__ --allowed-hosts "*" --cors-allowed-origins "*"
 Restart=always
 RestartSec=5
 # Also send MLflow's output to the console, so `aws ec2 get-console-output` shows its errors.
