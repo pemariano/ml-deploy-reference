@@ -81,7 +81,16 @@ jobs:
             exit 1
           fi
 
+      # Guards the naming rule in env above: a branch run must never use the main names.
+      - name: Check that branch runs use the test resources
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ] && [[ "$LAMBDA_FUNCTION_NAME" != *-test ]]; then
+            echo "::error::Branch ${GITHUB_REF_NAME} would deploy to '${LAMBDA_FUNCTION_NAME}', the main resources."
+            exit 1
+          fi
+
       - name: Configure AWS credentials
+        id: aws_credentials
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
@@ -122,6 +131,7 @@ jobs:
           jq -e '.statusCode == 200 and (.body | fromjson | has("prediction") and .model_version != "placeholder")' response.json
 
       # ---- Destroy ------------------------------------------------------------
+      # always(): also runs when the deploy or the smoke test failed, so nothing is left billing.
       - name: Destroy everything
-        if: inputs.action == 'destroy' || inputs.action == 'deploy-test-destroy'
+        if: always() && steps.aws_credentials.outcome == 'success' && (inputs.action == 'destroy' || inputs.action == 'deploy-test-destroy')
         run: YES=1 ./scripts/destroy.sh
