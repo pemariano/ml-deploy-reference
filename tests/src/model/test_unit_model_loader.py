@@ -54,15 +54,3 @@ class TestLoad:
 
         assert loader.load_champion() is recovered_champion
         assert store.fetch_champion.call_count == 2
-
-
-class TestClearCache:
-    def test_given_a_loaded_champion_when_clearing_the_cache_then_the_next_load_fetches_again(
-        self, loader, store
-    ):
-        loader.load_champion()
-
-        loader.clear_cache()
-        loader.load_champion()
-
-        assert store.fetch_champion.call_count == 2

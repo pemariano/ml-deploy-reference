@@ -39,7 +39,3 @@ class ModelLoader:
             self._champion = self._model_store.fetch_champion()
             logger.info("Loaded champion version %s.", self._champion.version)
         return self._champion
-
-    def clear_cache(self) -> None:
-        """Forget the cached champion, so the next `load_champion` reads the store again."""
-        self._champion = None
