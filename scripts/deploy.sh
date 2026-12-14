@@ -19,4 +19,5 @@ source "$(dirname "${BASH_SOURCE[0]}")/common/config.sh"
 "${SCRIPTS_DIR}/steps/08_function_url.sh"  # the HTTPS endpoint, which needs the function
 
 echo
-echo "Deploy finished. MLflow UI: http://$(instance_public_ip "$(mlflow_instance_id)"):${MLFLOW_PORT}"
+# workflowType=machine_learning opens the "Model training" view; the default GenAI view hides the runs.
+echo "Deploy finished. MLflow UI: http://$(instance_public_ip "$(mlflow_instance_id)"):${MLFLOW_PORT}/#/experiments?workflowType=machine_learning"
