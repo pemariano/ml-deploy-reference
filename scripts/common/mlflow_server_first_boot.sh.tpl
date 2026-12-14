@@ -23,8 +23,9 @@ MLFLOW_DB_PASSWORD="$(aws ssm get-parameter \
 
 # Only root can read the file that holds the password.
 umask 077
+# +psycopg2 names the driver: SQLAlchemy 2.1 defaults plain postgresql:// to psycopg 3, which is not installed.
 cat > /etc/mlflow.env <<ENVFILE
-BACKEND_STORE_URI=postgresql://__MLFLOW_DB_USER__:${MLFLOW_DB_PASSWORD}@__MLFLOW_DB_HOST__:__MLFLOW_DB_PORT__/__MLFLOW_DB_NAME__
+BACKEND_STORE_URI=postgresql+psycopg2://__MLFLOW_DB_USER__:${MLFLOW_DB_PASSWORD}@__MLFLOW_DB_HOST__:__MLFLOW_DB_PORT__/__MLFLOW_DB_NAME__
 ENVFILE
 umask 022
 set -x
