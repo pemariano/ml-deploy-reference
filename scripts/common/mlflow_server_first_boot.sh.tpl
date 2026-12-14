@@ -26,6 +26,8 @@ umask 077
 # +psycopg2 names the driver: SQLAlchemy 2.1 defaults plain postgresql:// to psycopg 3, which is not installed.
 cat > /etc/mlflow.env <<ENVFILE
 BACKEND_STORE_URI=postgresql+psycopg2://__MLFLOW_DB_USER__:${MLFLOW_DB_PASSWORD}@__MLFLOW_DB_HOST__:__MLFLOW_DB_PORT__/__MLFLOW_DB_NAME__
+# The job executor (GenAI jobs, unused here) starts about 8 extra processes and runs a 2 GB instance out of memory.
+MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false
 ENVFILE
 umask 022
 set -x
