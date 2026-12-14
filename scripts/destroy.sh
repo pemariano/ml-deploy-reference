@@ -48,10 +48,10 @@ fi
 echo "==> [Logs] Deleting log group: /aws/lambda/${LAMBDA_FUNCTION_NAME}"
 # Lambda creates this log group automatically on the first invocation and does NOT
 # delete it with the function, so logs would keep being stored (and billed).
-# `describe-log-groups` with a name prefix returns the group's name if it exists.
+# The prefix also matches longer names (mlops-model-test), so the query keeps only the exact name.
 if [ -n "$(aws logs describe-log-groups \
       --log-group-name-prefix "/aws/lambda/${LAMBDA_FUNCTION_NAME}" \
-      --query 'logGroups[].logGroupName' --output text)" ]; then
+      --query "logGroups[?logGroupName=='/aws/lambda/${LAMBDA_FUNCTION_NAME}'].logGroupName" --output text)" ]; then
   aws logs delete-log-group --log-group-name "/aws/lambda/${LAMBDA_FUNCTION_NAME}"
 else
   echo "    Not found, skipping."
