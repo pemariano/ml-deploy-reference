@@ -140,6 +140,18 @@ class TestFindBestRun:
         with pytest.raises(NoRunsFoundError, match="has no runs"):
             empty_store.find_best_run()
 
+    def test_given_only_a_failed_run_with_metrics_when_finding_the_best_then_ignores_it(
+        self, empty_store
+    ):
+        client = MlflowClient()
+        experiment_id = client.create_experiment(MlflowSettings().experiment_name)
+        failed_run = client.create_run(experiment_id)
+        client.log_metric(failed_run.info.run_id, "roc_auc", 0.99)
+        client.set_terminated(failed_run.info.run_id, status="FAILED")
+
+        with pytest.raises(NoRunsFoundError, match="has no runs"):
+            empty_store.find_best_run()
+
 
 class TestChampionAlias:
     def test_given_a_version_when_setting_the_champion_alias_then_the_registry_resolves_it(

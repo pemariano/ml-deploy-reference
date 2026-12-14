@@ -136,7 +136,8 @@ class MlflowHandler:
 
         runs = self._mlflow_client.search_runs(
             experiment_ids=[experiment.experiment_id],
-            filter_string=f"metrics.{metric} > 0",
+            # A failed run can have metrics but no registered model (log_model failed).
+            filter_string=f"metrics.{metric} > 0 and attributes.status = 'FINISHED'",
             order_by=[f"metrics.{metric} DESC"],
             max_results=1,
         )
