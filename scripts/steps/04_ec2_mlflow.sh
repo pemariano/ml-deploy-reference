@@ -73,6 +73,10 @@ else
     --db-instance-identifier "$MLFLOW_DB_INSTANCE_ID" \
     --query 'DBInstances[0].Endpoint.Address' --output text)"
 
+  # MLflow version locked in uv.lock (the line after `name = "mlflow"`), installed on the server too.
+  MLFLOW_VERSION="$(awk '/^name = "mlflow"$/ { getline; gsub(/version = |"/, ""); print }' "${PROJECT_ROOT}/uv.lock")"
+  [ -n "$MLFLOW_VERSION" ] || { echo "mlflow not found in uv.lock." >&2; exit 1; }
+
   # Fill the placeholders (__LIKE_THIS__) of the boot script with this deploy's values.
   # sed uses | as the separator because some values contain slashes.
   USER_DATA_FILE="$(mktemp)"
@@ -82,6 +86,7 @@ else
     -e "s|__MLFLOW_DB_PASSWORD_PARAM__|${MLFLOW_DB_PASSWORD_PARAM}|g" \
     -e "s|__S3_BUCKET_NAME__|${S3_BUCKET_NAME}|g" \
     -e "s|__MLFLOW_PORT__|${MLFLOW_PORT}|g" \
+    -e "s|__MLFLOW_VERSION__|${MLFLOW_VERSION}|g" \
     -e "s|__MLFLOW_ARTIFACTS_PREFIX__|${MLFLOW_ARTIFACTS_PREFIX}|g" \
     -e "s|__MLFLOW_DB_USER__|${MLFLOW_DB_USER}|g" \
     -e "s|__MLFLOW_DB_NAME__|${MLFLOW_DB_NAME}|g" \
