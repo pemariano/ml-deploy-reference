@@ -170,7 +170,9 @@ make retrain        # trains new candidates and swaps the champion, no image bui
 make destroy        # deletes everything it created
 ```
 
-An idle Lambda function costs nothing, but the MLflow server (EC2) and its database (RDS) are billed for every hour they exist (about US$ 0.04 per hour in `us-east-1`, see [docs/costs.md](docs/costs.md)), so deploy, try it and destroy in the same session. The first deploy takes about 15 to 20 minutes. The guide explains the costs and how to set a budget alert first.
+An idle Lambda function costs nothing, but the MLflow server (EC2) and its database (RDS) are billed for every hour they exist (about US$ 0.04 per hour in `us-east-1`, see [docs/costs.md](docs/costs.md)), so deploy, try it and destroy in the same session. The first deploy takes about 15 to 20 minutes. The guide explains how to set a budget alert first.
+
+[docs/costs.md](docs/costs.md) also covers what each service would cost per month, how the bill grows with data and traffic, the capacity of the Lambda function, and when moving to an always-on service (ECS on Fargate) would pay off.
 
 ## Project structure
 
@@ -200,6 +202,7 @@ An idle Lambda function costs nothing, but the MLflow server (EC2) and its datab
 │       └── 08_function_url.sh      #     HTTPS endpoint and permissions
 ├── docs/deploy-to-aws.md           # how to reproduce the infrastructure
 ├── docs/mlflow-model-lifecycle.md  # how a model gets from a training run to the Lambda
+├── docs/costs.md                   # costs per service, scaling, capacity, Lambda vs Fargate
 ├── .github/workflows/              # ci.yml and cd.yml (manual)
 ├── Dockerfile                      # AWS Lambda Python base image
 ├── Makefile                        # install, lint, test, build, run, train-local-champion, deploy, destroy
@@ -224,8 +227,8 @@ This is a reference project, not a production system. These are the main gaps in
 
 **Security**
  
-- **The MLflow server is open to the whole internet over plain HTTP.** There is no TLS and no login, and `--allowed-hosts "*"` turns off MLflow's host header check because the public IP is only known after launch. The instance installs MLflow from PyPI on first boot without pinning a version.
-- **The CI role is broad.** It has `AdministratorAccess`, limited only by a trust policy that accepts tokens from this repository on `main`. A least-privilege policy would be safer.
+- **The MLflow server is open to the whole internet over plain HTTP.** There is no TLS and no login, and `--allowed-hosts "*"` turns off MLflow's host header check because the public IP is only known after launch. The instance installs MLflow from PyPI on first boot: MLflow has the same version as in `uv.lock`, but its other packages are not pinned.
+- **The CI role is broad.** It has `AdministratorAccess`, limited only by a trust policy that accepts tokens from this repository: on `main` by default, or on every branch when it is set up for branch testing (`DEPLOY_BRANCH='*'`). A least-privilege policy would be safer.
 - **Supply chain checks are partial.** GitHub Actions are pinned by version tag, not by commit SHA. ECR scans images on push, but the pipeline does not read the results, and there is no automated dependency update.
 
 **Observability and testing**
@@ -241,12 +244,14 @@ This is a reference project, not a production system. These are the main gaps in
 
 ## What I would add next
 
-- Load testing (k6 or Locust) to measure throughput, latency percentiles (p50, p95, p99), error rate and the cold start penalty as concurrency grows, and to size the memory and timeout from data. Lambda scales on its own up to the account concurrency quota, so the result is not a capacity limit: it is the volume at which always-on compute (provisioned concurrency, ECS/Fargate or Kubernetes) becomes cheaper or more predictable than paying per request, and the point where cold starts or quotas start to hurt.
+- Load testing (k6 or Locust) to measure throughput, latency percentiles (p50, p95, p99), error rate and the cold start penalty as concurrency grows, and to size the memory and timeout from data. The billed duration per request is also the number that [docs/costs.md](docs/costs.md) assumes (20 ms): with it, the cost tables and the point where Fargate becomes cheaper can be redone with real values.
+- Serve from ECS on Fargate only when the load test or the client's requirements call for it: a high and steady volume of light requests (from about 110 requests per second in the cost study), latency without cold starts, or requests that do not fit Lambda. It needs a web server (FastAPI) around the same prediction code, a load balancer and a task role. At today's traffic it would cost at least US$ 58 per month to stay up, against close to zero on Lambda.
 - Observability: structured logs, CloudWatch alarms on errors and latency, and tracing.
+- Close the loop from serving back to training: log every request (request id, time, features, prediction, model version, latency) to S3 in batches, not to the database in the request path. Join the true outcomes as they arrive, monitor drift between production and training data, and retrain from that data with the existing `run-experiments` and `promote` steps. With real data, this needs anonymization, a retention period and access control on the bucket.
 - A persistent MLflow behind HTTPS and authentication (managed or self-hosted), with training as a separate pipeline on proper compute and a promotion gate with approval.
 - Canary releases for model swaps with Lambda versions and aliases, and a periodic pointer check so warm instances pick up a new champion without a forced restart.
-- Put API Gateway in front of the function for authentication, throttling and usage plans.
-- Describe the infrastructure as code (Terraform or CDK) in place of the CLI scripts, with Lambda versions and aliases for canary releases.
+- Cap the cost of the public URL with reserved concurrency, then put API Gateway in front of the function for authentication, throttling and usage plans (US$ 1.00 to 3.50 per million requests, more than the Lambda itself costs here).
+- Describe the infrastructure as code (Terraform or CDK) in place of the CLI scripts.
 
 ## License
 

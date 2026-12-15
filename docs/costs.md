@@ -7,7 +7,7 @@ What this project costs on AWS, how the bill grows with data and traffic, what a
 - **Prices are on-demand prices for `us-east-1`, read from the AWS Price List API on 14/12/2026, without taxes.** To check a price again: `aws pricing get-products --region us-east-1 --service-code AmazonEC2 --filters ...`. Other regions cost more: in `sa-east-1` (Sao Paulo) the `t4g.small` costs US$ 0.0268/h (1.6 times) and the `db.t4g.micro` US$ 0.034/h (2.1 times).
 - **A month is 730 hours.**
 - **Free tier is ignored**, except in one column of the Lambda table. The [Lambda pricing page](https://aws.amazon.com/lambda/pricing/) says the free tier includes 1 million requests and 400,000 GB-seconds per month. New accounts get US$ 100 in credits, and up to US$ 100 more ([AWS Free Tier](https://aws.amazon.com/free/)).
-- **The Lambda numbers assume a warm request takes 20 ms.** This is an assumption, not a measurement. Measure yours: every invocation writes a `REPORT` line with `Billed Duration` to CloudWatch Logs. The run time part of the cost scales linearly with it.
+- **The Lambda numbers assume a warm request takes 20 ms.** This is an assumption, not a measurement. Measure yours: every invocation writes a `REPORT` line with `Billed Duration` to CloudWatch Logs. The run time part of the cost scales linearly with it. For reference, the handler itself (parse the JSON, validate, predict, build the response) took 0.11 ms per request in a loop on an Apple M1, so most of a real request is the overhead around the model, not the model.
 
 ## How the project is meant to run
 
@@ -112,16 +112,23 @@ Lambda on arm64 bills per request (US$ 0.20 per million) and per GB-second of ru
 
 ## Always-on alternative: ECS on Fargate
 
+### What Fargate is
+
+In AWS's words, "AWS Fargate is a technology that you can use with Amazon ECS to run containers without having to manage servers or clusters of Amazon EC2 instances" ([AWS Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)). In practice:
+
+- **ECS** (Elastic Container Service) is the orchestrator: you describe a *task* (which image, how much CPU and memory, which ports) and a *service* (how many copies of the task to keep running, and behind which load balancer).
+- **Fargate** is where those tasks run: AWS provides the machine for each task, and you pay for the vCPU and memory the task asked for, per second, while it runs. There is no EC2 instance to patch or size.
+- Each task is a long-running process: the same image as today, but with a web server inside (for example FastAPI with Uvicorn) instead of a Lambda handler, answering many requests one after the other.
+- Task sizes go from 0.25 vCPU with 512 MiB up to 32 vCPU with 244 GB, in fixed combinations ([task CPU and memory](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html)). The tasks priced below use 0.5 vCPU and 1 GB.
+
 ### Fargate or Kubernetes
 
-**ECS on Fargate is the natural next step.** It runs the same container image, there are no servers or cluster to manage, and it removes the Lambda limits (maximum run time, memory, cold starts). Kubernetes (EKS) only pays off when the company already runs a cluster and the model has to live inside it: the EKS control plane alone costs US$ 0.10/h (US$ 73 per month), before any node, and it adds a lot to learn and operate. That is why this document only prices Fargate.
+**ECS on Fargate is the next step this document prices.** It runs the same container image, there are no servers or cluster to manage, and it removes the Lambda limits (maximum run time, memory, cold starts). Kubernetes (EKS) only pays off when the company already runs a cluster and the model has to live inside it: the EKS control plane alone costs US$ 0.10/h (US$ 73 per month), before any node, and it adds a lot to learn and operate.
 
-### Both are always on
+### Are they always on
 
-Yes. Unlike Lambda, neither scales to zero on its own:
-
-- **Fargate** bills each task per second, with a 1-minute minimum ([Fargate pricing](https://aws.amazon.com/fargate/pricing/)), for as long as it runs, whether or not it receives requests. An ECS service keeps the number of tasks you ask for running 24 hours a day. It can scale with load, but not from zero when a request arrives; going to zero means setting the task count to 0 yourself or on a schedule.
-- **EKS** bills the control plane every hour it exists, plus the nodes (EC2 instances that are always on) or the Fargate pods.
+- **EKS** bills the control plane every hour it exists, plus the nodes (EC2 instances) or the Fargate pods. It is always on.
+- **Fargate** bills each task per second, with a 1-minute minimum ([Fargate pricing](https://aws.amazon.com/fargate/pricing/)), for as long as it runs, whether or not it receives requests. In practice it is always on: a service that answers clients keeps at least one or two tasks running all day. Service Auto Scaling can take a service to zero tasks (minimum capacity 0), but then a request that arrives finds no task to answer it until the scaling reacts and a new task starts, and the load balancer is billed by the hour either way. That fits batch work, not an API.
 
 ### What a minimal Fargate setup costs
 
@@ -131,18 +138,53 @@ Two tasks in two Availability Zones (so one zone failure does not take the model
 | --- | --- | --- |
 | 2 tasks of 0.5 vCPU and 1 GB | US$ 0.03238/vCPU-h, US$ 0.00356/GB-h | 28.84 |
 | Application Load Balancer, fixed hourly part | US$ 0.0225/h | 16.43 |
-| ALB capacity units (assuming 1 LCU, a low traffic level) | US$ 0.008/LCU-h | 5.84 |
+| ALB capacity units (1 LCU, the low traffic case) | US$ 0.008/LCU-h | 5.84 |
 | Public IPv4 of the ALB (one per zone) | US$ 0.005/h each | 7.30 |
 | Public IPv4 of the tasks, if they run in public subnets | US$ 0.005/h each | 7.30 |
 | **Total** | | **58.40 to 65.70** |
 
 - A single task of 0.25 vCPU and 0.5 GB, with no load balancer, costs US$ 7.21 per month, but it has no fixed address, no health checks and no redundancy. It is fine for a test, not for a client.
 - Tasks in private subnets avoid their public IPs but need a NAT Gateway (US$ 0.045/h, or US$ 32.85 per month, plus US$ 0.045/GB) or VPC interface endpoints for ECR, S3 and CloudWatch (US$ 0.01 per endpoint-hour, or US$ 7.30 per month, plus US$ 0.01/GB).
-- The application would also change: Fargate runs a web server (for example FastAPI with Uvicorn), not a Lambda handler.
+- An ALB is billed by LCU, on whichever of these is highest in the hour: 25 new connections per second, 3,000 active connections per minute, 1 GB processed per hour, or 1,000 rule evaluations per second ([ELB pricing](https://aws.amazon.com/elasticloadbalancing/pricing/)). For small JSON requests, new connections usually decide: clients that reuse connections (keep-alive) keep it near 1 LCU, clients that open a connection per request use 1 LCU per 25 requests per second.
 
-### Where the lines cross
+### How much load each one takes
 
-At US$ 58 to 66 per month, the Fargate setup costs the same as 125 to 141 million Lambda requests per month, or **about 50 requests per second sustained** for this model at 20 ms. Below that, Lambda is cheaper; above it, Fargate is, as long as a few small tasks can take the load. The crossing comes sooner when each request takes longer (a heavier model) and later when traffic comes in bursts with long idle periods, which Lambda does not bill. Cost is rarely the only reason to move: latency without cold starts, long requests or a steady high volume usually decide first.
+The two scale in different ways, and that matters as much as the price.
+
+- **Lambda** has no capacity to choose. Each request gets its own environment, and Lambda adds environments as requests arrive, up to the account concurrency quota (see [Capacity of the current setup](#capacity-of-the-current-setup)). At 20 ms per request, 1,000 requests per second need about 20 concurrent environments (requests per second x duration), far below the default quota of 1,000. A spike costs some cold starts, not errors.
+- **Fargate** handles what the running tasks can handle, and you decide how many run. One task's capacity is about its vCPU divided by the CPU time of one request: a task of 0.5 vCPU that spends 20 ms of CPU per request does at most 25 requests per second. Running a task at 100% makes latency grow, so the usual practice is to scale before that; this document uses a target of 70% CPU, which gives **17.5 requests per second per task at 20 ms**. Above what the tasks can take, requests queue and time out.
+- **Fargate scales, but not instantly.** Service Auto Scaling with target tracking (on average CPU or on requests per task) "scales out proportionally to the metric as fast as it can", from metrics ECS sends every minute, and then each new task has to start and pass the load balancer health check. AWS does not state how long a task takes to start. So the tasks must be sized for the expected peak plus the time it takes to react, while Lambda follows the curve of the traffic.
+
+### Same load, same assumptions
+
+To compare like with like, the tables use the same time per request on both sides: on Lambda as billed duration, on Fargate as CPU time of one vCPU. Fargate uses tasks of 0.5 vCPU and 1 GB at the 70% target, at least 2 tasks, the ALB and public IPs for the ALB and the tasks. The load is constant, all day. US$ per month:
+
+**At 20 ms per request** (the assumption used in the rest of this document):
+
+| Load (requests per second) | Lambda | Fargate tasks | Fargate, clients reuse connections | Fargate, one connection per request |
+| --- | --- | --- | --- | --- |
+| 10 | 12.26 | 2 | 65.70 | 65.70 |
+| 50 | 61.32 | 3 | 83.77 | 89.61 |
+| 100 | 122.64 | 6 | 137.97 | 155.49 |
+| 500 | 613.20 | 29 | 553.52 | 664.48 |
+| 1,000 | 1,226.40 | 58 | 1,077.48 | 1,305.24 |
+
+**At 2 ms per request** (a light request, closer to what the model itself costs):
+
+| Load (requests per second) | Lambda | Fargate tasks | Fargate, clients reuse connections | Fargate, one connection per request |
+| --- | --- | --- | --- | --- |
+| 10 | 5.96 | 2 | 65.70 | 65.70 |
+| 50 | 29.78 | 2 | 65.70 | 71.54 |
+| 100 | 59.57 | 2 | 65.70 | 83.22 |
+| 500 | 297.84 | 3 | 83.77 | 194.73 |
+| 1,000 | 595.68 | 6 | 137.97 | 365.73 |
+
+What the tables show:
+
+- **When each request needs a lot of CPU, the two cost about the same per request**, even at 1,000 requests per second: Fargate needs more tasks in proportion to the load, and Lambda bills the same time. Up to 100 requests per second Fargate costs more; from 500 it saves 10% to 12% when clients reuse connections, and still costs more when they do not.
+- **When each request is light, Fargate is much cheaper at volume**: Lambda never goes below US$ 0.20 per million requests plus the billed time of each one, while one task answers hundreds of light requests per second. Fargate wins from about 110 requests per second when clients reuse connections (165 when they do not), and at 1,000 it costs 23% to 61% of the Lambda bill.
+- **Real traffic is not constant.** The tables are the best case for Fargate. With peaks during the day and quiet nights, Lambda pays only for the requests, while Fargate pays for at least 2 tasks all the time plus room for the peaks. The more uneven the traffic, the later Fargate starts to pay off.
+- The 20 ms and 2 ms are assumptions. A load test on each platform gives the real time per request and the real requests per task, and the comparison should be redone with them.
 
 ## Capacity of the current setup
 
@@ -168,3 +210,23 @@ They are not in the prediction path: the Lambda reads the model from S3, so thei
 - **Arm64 (Graviton) is cheaper**, and all the defaults of this project use it: 20% on Lambda run time, 19% on EC2 (`t4g.small` against `t3.small`) and 11% on RDS (`db.t4g.micro` against `db.t3.micro`).
 - **Measure before you size.** The Lambda numbers depend on the 20 ms assumption. A load test (listed in the README under next steps) gives the real duration, the cold start time and the error rate under load, and with those the tables can be recalculated.
 - **Savings Plans and Reserved Instances** lower the price of always-on compute in exchange for a 1 or 3 year commitment. They make no sense for a project that is destroyed after each session, but they change the comparison with Fargate for a service that runs all year.
+
+## Conclusion: current setup vs Fargate
+
+**Today, Lambda is the right choice by a wide margin.** The model gets a few requests per deploy session and costs nothing while idle. The same model on Fargate would cost at least US$ 58 to 66 per month just to be available, 24 hours a day, for traffic that does not exist. The only fixed cost of this project is the MLflow server and its database, and that does not change with either choice.
+
+Lambda stays cheaper while:
+
+- the traffic is below about 110 requests per second sustained, or comes in bursts with quiet periods;
+- the traffic is unpredictable: Lambda absorbs a spike up to the concurrency quota without any sizing, while Fargate only takes what the running tasks take until the scaling reacts.
+
+Moving to Fargate pays off when one or more of these is true:
+
+1. **High and steady volume of light requests**: from about 110 to 165 requests per second all day, with requests that need little CPU. This is where Fargate is cheaper, and the gap grows with the volume.
+2. **Latency without cold starts is a requirement**, for example a client with a strict response time on every request. Lambda can do this with provisioned concurrency, which is not priced here and removes the free tier.
+3. **The request does not fit Lambda**: runs longer than 30 minutes, needs more than 10 GB of memory, or a payload bigger than 6 MB.
+4. **The service needs to keep state in memory** across requests (a big model that takes long to load, a connection pool, a local cache), which a long-running task keeps and short-lived Lambda environments reload at every cold start.
+
+When each request is heavy (tens of ms of CPU or more), cost alone does not justify the move at any volume in the tables: the two cost about the same per request, and the decision comes down to items 2 to 4.
+
+Before deciding with real money, measure: a load test on Lambda gives the billed duration per request, and the same test on one Fargate task gives how many requests per second it takes at 70% CPU. With those two numbers the tables above can be redone for the real model.
