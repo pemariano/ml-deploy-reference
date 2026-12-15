@@ -14,3 +14,9 @@ docs/
 *.md
 response.json
 model.joblib
+src/mlops/
+model_store/
+mlruns/
+mlartifacts/
+mlflow.db
+.env

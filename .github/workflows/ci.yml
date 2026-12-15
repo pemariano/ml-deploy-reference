@@ -28,7 +28,7 @@ jobs:
         run: make install
 
       - name: Lint shell scripts (shellcheck)
-        run: shellcheck scripts/*.sh
+        run: shellcheck scripts/*.sh scripts/steps/*.sh scripts/common/*.sh
 
       - name: Lint (ruff)
         run: make lint
@@ -46,6 +46,8 @@ jobs:
     name: Build & Smoke Test
     needs: lint-and-test
     runs-on: ubuntu-latest
+    env:
+      CONTAINER_NAME: mlops-test
 
     steps:
       - name: Checkout
@@ -55,7 +57,7 @@ jobs:
         run: make build
 
       - name: Start container
-        run: docker run --rm -d -p 9000:8080 --name mlops-test mlops-model:latest
+        run: docker run --rm -d -p 9000:8080 --name "$CONTAINER_NAME" mlops-model:latest
 
       - name: Wait for container to be ready
         run: |
@@ -67,7 +69,7 @@ jobs:
             sleep 1
           done
           echo "Container did not become ready in time." >&2
-          docker logs mlops-test
+          docker logs "$CONTAINER_NAME"
           exit 1
 
       - name: Invoke handler (smoke test)
@@ -78,8 +80,8 @@ jobs:
 
       - name: Show container logs on failure
         if: failure()
-        run: docker logs mlops-test
+        run: docker logs "$CONTAINER_NAME"
 
       - name: Stop container
         if: always()
-        run: docker stop mlops-test
+        run: docker stop "$CONTAINER_NAME"

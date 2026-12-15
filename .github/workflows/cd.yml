@@ -22,8 +22,8 @@ on:
       auth_type:
         description: "Function URL auth type (NONE makes it public)"
         type: choice
-        options: [AWS_IAM, NONE]
-        default: AWS_IAM
+        options: [NONE, AWS_IAM]
+        default: NONE
 
 # id-token: write lets the job request a short-lived token from GitHub (OIDC),
 # which AWS exchanges for temporary credentials. No access keys are stored in GitHub.
@@ -40,18 +40,25 @@ jobs:
   run:
     name: ${{ inputs.action }}
     runs-on: ubuntu-latest
-    # These variables are read by scripts/config.sh
+    # The first deploy creates a database and a server, which takes about 15 minutes.
+    timeout-minutes: 60
+    # These variables are read by scripts/common/config.sh
     env:
       AWS_REGION: ${{ inputs.aws_region }}
-      ARCH: ${{ inputs.arch }}
-      AUTH_TYPE: ${{ inputs.auth_type }}
+      LAMBDA_ARCHITECTURE: ${{ inputs.arch }}
+      FUNCTION_URL_AUTH_TYPE: ${{ inputs.auth_type }}
+      # Any branch other than main gets its own "-test" resources, so testing a branch never touches
+      # the main environment. Lowercase only: ECR and S3 reject uppercase names.
+      LAMBDA_FUNCTION_NAME: ${{ github.ref == 'refs/heads/main' && 'mlops-model' || 'mlops-model-test' }} # also used by the smoke test below
+      ECR_REPOSITORY_NAME: ${{ github.ref == 'refs/heads/main' && 'mlops-model' || 'mlops-model-test' }}
+      LAMBDA_ROLE_NAME: ${{ github.ref == 'refs/heads/main' && 'mlops-model-lambda-role' || 'mlops-model-test-lambda-role' }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Make scripts executable
-        run: chmod +x scripts/*.sh
+        run: chmod +x scripts/*.sh scripts/steps/*.sh
 
       # ---- Tests run first, so a broken commit is never deployed -------------
       - name: Install uv
@@ -74,7 +81,16 @@ jobs:
             exit 1
           fi
 
+      # Guards the naming rule in env above: a branch run must never use the main names.
+      - name: Check that branch runs use the test resources
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ] && [[ "$LAMBDA_FUNCTION_NAME" != *-test ]]; then
+            echo "::error::Branch ${GITHUB_REF_NAME} would deploy to '${LAMBDA_FUNCTION_NAME}', the main resources."
+            exit 1
+          fi
+
       - name: Configure AWS credentials
+        id: aws_credentials
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
@@ -92,7 +108,9 @@ jobs:
         if: inputs.action == 'deploy' || inputs.action == 'deploy-test-destroy'
         uses: docker/setup-buildx-action@v4
 
-      - name: Deploy (ECR, IAM, Lambda, Function URL)
+      # Creates the MLflow server (S3, RDS, EC2), trains the candidate models, publishes the
+      # champion to S3, then deploys the function (ECR, IAM, Lambda, Function URL).
+      - name: Deploy (MLflow, training, ECR, IAM, Lambda, Function URL)
         if: inputs.action == 'deploy' || inputs.action == 'deploy-test-destroy'
         run: ./scripts/deploy.sh
 
@@ -100,7 +118,7 @@ jobs:
         if: inputs.action == 'deploy' || inputs.action == 'deploy-test-destroy'
         run: |
           aws lambda invoke \
-            --function-name mlops-model \
+            --function-name "$LAMBDA_FUNCTION_NAME" \
             --cli-binary-format raw-in-base64-out \
             --payload '{"body": "{\"features\": [1.0, 2.0, 3.0, 4.0]}"}' \
             response.json
@@ -108,10 +126,12 @@ jobs:
           echo "=== Lambda response ==="
           cat response.json
 
-          # Fails the job unless the handler returned 200 with a prediction.
-          jq -e '.statusCode == 200 and (.body | fromjson | has("prediction"))' response.json
+          # Fails the job unless the handler returned 200 with a prediction made by the
+          # champion model from S3 ("placeholder" would mean a model baked into the image).
+          jq -e '.statusCode == 200 and (.body | fromjson | has("prediction") and .model_version != "placeholder")' response.json
 
       # ---- Destroy ------------------------------------------------------------
+      # always(): also runs when the deploy or the smoke test failed, so nothing is left billing.
       - name: Destroy everything
-        if: inputs.action == 'destroy' || inputs.action == 'deploy-test-destroy'
+        if: always() && steps.aws_credentials.outcome == 'success' && (inputs.action == 'destroy' || inputs.action == 'deploy-test-destroy')
         run: YES=1 ./scripts/destroy.sh

@@ -8,28 +8,27 @@
 #
 # Usage:
 #   GITHUB_REPO=your-user/ml-deploy-reference ./scripts/setup_github_oidc.sh
-#
-# Safe to re-run: existing resources are reused and the trust policy is refreshed.
 
-# shellcheck source=config.sh
-source "$(dirname "${BASH_SOURCE[0]}")/config.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/common/config.sh"
 
-# Required: the repository in "owner/name" form. The script stops with a message if it is missing.
+# ---- Settings ------------------------------------------------------------------
+# Required: the repository in "owner/name" form. ${VAR:?message} aborts the script with the message when VAR is unset.
 : "${GITHUB_REPO:?Set GITHUB_REPO=owner/repo, e.g. GITHUB_REPO=pemariano/ml-deploy-reference}"
 
 CI_ROLE_NAME="${CI_ROLE_NAME:-github-actions-mlops-deploy}"   # name of the role GitHub will assume
-DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"                        # only workflows on this branch may assume it
+DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"                        # ${VAR:-main}: use $DEPLOY_BRANCH if set, else "main"
 
 # Permissions given to the role. AdministratorAccess keeps this sandbox setup simple, because the
 # deploy creates IAM roles; the protection comes from the trust policy below. Narrow it later.
 CI_POLICY_ARN="${CI_POLICY_ARN:-arn:aws:iam::aws:policy/AdministratorAccess}"
 
+# ---- Names and ARNs ------------------------------------------------------------
 OIDC_HOST="token.actions.githubusercontent.com"
-PROVIDER_ARN="arn:aws:iam::${ACCOUNT_ID}:oidc-provider/${OIDC_HOST}"
-CI_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/${CI_ROLE_NAME}"
+PROVIDER_ARN="arn:aws:iam::${AWS_ACCOUNT_ID}:oidc-provider/${OIDC_HOST}"
+CI_ROLE_ARN="arn:aws:iam::${AWS_ACCOUNT_ID}:role/${CI_ROLE_NAME}"
 
+# ---- Identity provider (GitHub as a trusted token issuer) -------------------
 echo "==> [OIDC] Ensuring GitHub identity provider exists"
-# `get-open-id-connect-provider` fails when the provider doesn't exist yet.
 if ! aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$PROVIDER_ARN" >/dev/null 2>&1; then
   # create-open-id-connect-provider registers GitHub as a trusted token issuer.
   #   --url              : GitHub's OIDC issuer.
@@ -44,6 +43,7 @@ else
   echo "    Provider already exists, skipping."
 fi
 
+# ---- Trust policy (who may assume the role) ----------------------------------
 # Trust policy: WHO may assume the role.
 #   - Federated principal : tokens from the GitHub provider above.
 #   - aud condition       : the token must be meant for AWS (sts.amazonaws.com).
@@ -65,6 +65,7 @@ TRUST_POLICY=$(cat <<POLICY
 POLICY
 )
 
+# ---- Role and permissions ----------------------------------------------------
 echo "==> [OIDC] Ensuring role exists: ${CI_ROLE_NAME}"
 if ! aws iam get-role --role-name "$CI_ROLE_NAME" >/dev/null 2>&1; then
   aws iam create-role \
@@ -80,6 +81,7 @@ fi
 # attach-role-policy is idempotent: attaching a policy that is already attached does nothing.
 aws iam attach-role-policy --role-name "$CI_ROLE_NAME" --policy-arn "$CI_POLICY_ARN"
 
+# ---- Result ---------------------------------------------------------------------
 echo
 echo "==> [OIDC] Done."
 echo "Role ARN: ${CI_ROLE_ARN}"

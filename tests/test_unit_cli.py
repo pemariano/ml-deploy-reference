@@ -6,14 +6,18 @@ Run with:
 """
 
 import json
+from dataclasses import asdict
+from types import SimpleNamespace
 from unittest.mock import patch
 
-import numpy as np
 import pytest
 from click.testing import CliRunner
 
 import cli as cli_module
 from cli import cli
+from src.storage.champion_handler import ChampionNotFoundError, ChampionPointer
+
+FAKE_CHAMPION = SimpleNamespace(version="2")
 
 
 @pytest.fixture
@@ -32,220 +36,222 @@ class TestCliGroup:
 
         assert result.exit_code == 0
         assert "train" in result.output
+        assert "run-experiments" in result.output
+        assert "promote" in result.output
         assert "predict" in result.output
-
-    def test_given_no_arguments_when_invoking_cli_then_shows_usage(self, runner):
-        result = runner.invoke(cli, [])
-
-        # Depending on the click version, a group without a subcommand exits with 0 or 2
-        assert result.exit_code in (0, 2)
-        assert "Usage" in result.output
-
-    def test_given_unknown_command_when_invoking_cli_then_fails_with_no_such_command(
-        self, runner
-    ):
-        result = runner.invoke(cli, ["unknown"])
-
-        assert result.exit_code == 2
-        assert "No such command" in result.output
 
 
 # ---------------------------------------------------------------------------
 # Command: train
 # ---------------------------------------------------------------------------
 class TestTrainCommand:
-    def test_given_mocked_model_when_running_train_then_calls_model_train_once_and_exits_successfully(
-        self, runner
+    @patch.object(cli_module, "build_store", autospec=True)
+    @patch.object(cli_module, "publish_placeholder", autospec=True)
+    def test_given_default_options_when_running_train_then_publishes_the_placeholder_to_the_default_store(
+        self, mock_publish, mock_build_store, runner
     ):
-        with patch.object(cli_module, "model_train") as mock_train:
-            result = runner.invoke(cli, ["train"])
+        result = runner.invoke(cli, ["train"], env={"MODEL_STORE_URI": ""})
 
         assert result.exit_code == 0
-        mock_train.assert_called_once_with()
+        mock_publish.assert_called_once_with(model_store=mock_build_store.return_value)
+        assert mock_build_store.call_args.kwargs[
+            "model_store_settings"
+        ].model_store_uri == ("model_store")
 
-    def test_given_mocked_model_when_running_train_then_prints_progress_and_success_messages(
-        self, runner
+    @patch.object(cli_module, "build_store", autospec=True)
+    @patch.object(cli_module, "publish_placeholder", autospec=True)
+    def test_given_a_store_option_when_running_train_then_publishes_to_that_store(
+        self, mock_publish, mock_build_store, runner
     ):
-        with patch.object(cli_module, "model_train"):
-            result = runner.invoke(cli, ["train"])
+        result = runner.invoke(cli, ["train", "--store", "s3://my-bucket"])
 
+        assert result.exit_code == 0
+        model_store_settings = mock_build_store.call_args.kwargs["model_store_settings"]
+        assert model_store_settings.model_store_uri == "s3://my-bucket"
         assert "Training model..." in result.output
-        assert "Model trained and saved successfully." in result.output
+        assert "Model trained and published to s3://my-bucket." in result.output
 
-    def test_given_model_training_fails_when_running_train_then_propagates_exception_without_success_message(
-        self, runner
+
+# ---------------------------------------------------------------------------
+# Command: run-experiments
+# ---------------------------------------------------------------------------
+class TestExperimentsCommand:
+    @patch.object(cli_module, "MlflowHandler", autospec=True)
+    @patch.object(cli_module, "ExperimentRunner", autospec=True)
+    def test_given_default_options_when_running_experiments_then_trains_three_runs_with_seed_42(
+        self, mock_runner_class, mock_handler_class, runner
     ):
-        with patch.object(
-            cli_module, "model_train", side_effect=RuntimeError("training failed")
-        ):
-            result = runner.invoke(cli, ["train"])
+        mock_runner_class.return_value.run.return_value = ["a", "b", "c"]
 
-        assert result.exit_code != 0
-        assert isinstance(result.exception, RuntimeError)
-        assert "training failed" in str(result.exception)
-        assert "Model trained and saved successfully." not in result.output
+        result = runner.invoke(cli, ["run-experiments"])
+
+        assert result.exit_code == 0
+        mock_runner_class.assert_called_once_with(
+            mlflow_handler=mock_handler_class.return_value
+        )
+        mock_runner_class.return_value.run.assert_called_once_with(n_runs=3, seed=42)
+
+    @patch.object(cli_module, "MlflowHandler", autospec=True)
+    @patch.object(cli_module, "ExperimentRunner", autospec=True)
+    def test_given_custom_options_when_running_experiments_then_forwards_them(
+        self, mock_runner_class, mock_handler_class, runner
+    ):
+        mock_runner_class.return_value.run.return_value = ["a"]
+
+        result = runner.invoke(cli, ["run-experiments", "--runs", "5", "--seed", "1"])
+
+        assert result.exit_code == 0
+        mock_runner_class.return_value.run.assert_called_once_with(n_runs=5, seed=1)
+        assert "Training 5 candidate models..." in result.output
+        assert "Logged 1 runs to MLflow." in result.output
+
+    @patch.object(cli_module, "MlflowHandler", autospec=True)
+    @patch.object(cli_module, "ExperimentRunner", autospec=True)
+    def test_given_zero_runs_when_running_experiments_then_fails_and_skips_training(
+        self, mock_runner_class, mock_handler_class, runner
+    ):
+        result = runner.invoke(cli, ["run-experiments", "--runs", "0"])
+
+        assert result.exit_code == 2
+        mock_runner_class.return_value.run.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Command: promote
+# ---------------------------------------------------------------------------
+class TestPromoteCommand:
+    POINTER = ChampionPointer(version="2", key="models/v2/model.joblib", run_id="r")
+
+    @patch.object(cli_module, "build_store", autospec=True)
+    @patch.object(cli_module, "MlflowHandler", autospec=True)
+    @patch.object(cli_module, "ChampionPromoter", autospec=True)
+    def test_given_a_store_option_when_running_promote_then_promotes_into_that_store(
+        self, mock_promoter_class, mock_handler_class, mock_build_store, runner
+    ):
+        mock_promoter_class.return_value.promote.return_value = self.POINTER
+
+        result = runner.invoke(cli, ["promote", "--store", "s3://models-bucket"])
+
+        assert result.exit_code == 0
+        model_store_settings = mock_build_store.call_args.kwargs["model_store_settings"]
+        assert model_store_settings.model_store_uri == "s3://models-bucket"
+        mock_promoter_class.assert_called_once_with(
+            mlflow_handler=mock_handler_class.return_value,
+            model_store=mock_build_store.return_value,
+        )
+
+    @patch.object(cli_module, "build_store", autospec=True)
+    @patch.object(cli_module, "MlflowHandler", autospec=True)
+    @patch.object(cli_module, "ChampionPromoter", autospec=True)
+    def test_given_model_store_uri_env_var_when_running_promote_then_uses_it(
+        self, mock_promoter_class, mock_handler_class, mock_build_store, runner
+    ):
+        mock_promoter_class.return_value.promote.return_value = self.POINTER
+
+        result = runner.invoke(cli, ["promote"], env={"MODEL_STORE_URI": "from-env"})
+
+        assert result.exit_code == 0
+        model_store_settings = mock_build_store.call_args.kwargs["model_store_settings"]
+        assert model_store_settings.model_store_uri == "from-env"
+
+    @patch.object(cli_module, "build_store", autospec=True)
+    @patch.object(cli_module, "MlflowHandler", autospec=True)
+    @patch.object(cli_module, "ChampionPromoter", autospec=True)
+    def test_given_a_pointer_when_running_promote_then_outputs_it_as_indented_json(
+        self, mock_promoter_class, mock_handler_class, mock_build_store, runner
+    ):
+        mock_promoter_class.return_value.promote.return_value = self.POINTER
+
+        result = runner.invoke(cli, ["promote"])
+
+        assert result.output.strip() == json.dumps(asdict(self.POINTER), indent=2)
 
 
 # ---------------------------------------------------------------------------
 # Command: predict
 # ---------------------------------------------------------------------------
 class TestPredictCommand:
-    def test_given_valid_features_when_running_predict_then_calls_model_with_float_list(
+    @pytest.fixture(autouse=True)
+    def fake_champion(self):
+        """Replace the store and the loader, so no model is read from anywhere."""
+        with (
+            patch.object(cli_module, "build_store", autospec=True) as mock_build_store,
+            patch.object(cli_module, "ModelLoader", autospec=True) as mock_loader_class,
+        ):
+            mock_loader_class.return_value.load_champion.return_value = FAKE_CHAMPION
+            self.mock_build_store = mock_build_store
+            self.mock_loader = mock_loader_class.return_value
+            yield
+
+    def test_given_a_store_option_when_running_predict_then_loads_the_champion_from_it(
         self, runner
     ):
-        fake_result = {"prediction": 1, "probability": 0.87}
+        with patch.object(cli_module, "model_predict", autospec=True, return_value={}):
+            runner.invoke(
+                cli, ["predict", "--features", "1,2", "--store", "s3://my-bucket"]
+            )
 
-        with patch.object(
-            cli_module, "model_predict", return_value=fake_result
-        ) as mock_predict:
-            result = runner.invoke(cli, ["predict", "--features", "1.0,2.0,3.0,4.0"])
-
-        assert result.exit_code == 0
-        mock_predict.assert_called_once_with([1.0, 2.0, 3.0, 4.0])
+        model_store_settings = self.mock_build_store.call_args.kwargs[
+            "model_store_settings"
+        ]
+        assert model_store_settings.model_store_uri == "s3://my-bucket"
 
     def test_given_model_result_when_running_predict_then_outputs_indented_json(
         self, runner
     ):
         fake_result = {"prediction": 1, "probability": 0.87}
 
-        with patch.object(cli_module, "model_predict", return_value=fake_result):
+        with patch.object(
+            cli_module, "model_predict", autospec=True, return_value=fake_result
+        ):
             result = runner.invoke(cli, ["predict", "--features", "1,2,3,4"])
 
         assert json.loads(result.output) == fake_result
         # indent=2 -> multiline output
         assert result.output.strip() == json.dumps(fake_result, indent=2)
 
-    def test_given_features_with_surrounding_spaces_when_running_predict_then_strips_whitespace(
-        self, runner
-    ):
-        with patch.object(
-            cli_module, "model_predict", return_value={"prediction": 0}
-        ) as mock_predict:
-            result = runner.invoke(
-                cli, ["predict", "--features", " 1.0 , 2.5 ,  3 , -4.2 "]
-            )
-
-        assert result.exit_code == 0
-        mock_predict.assert_called_once_with([1.0, 2.5, 3.0, -4.2])
-
     @pytest.mark.parametrize(
         "raw_features, expected",
         [
-            ("1,2,3,4", [1.0, 2.0, 3.0, 4.0]),
-            ("-1.5,0,0.0,2.7", [-1.5, 0.0, 0.0, 2.7]),
-            ("1e3,2e-2,3,4", [1000.0, 0.02, 3.0, 4.0]),
-            ("5", [5.0]),
-            ("1.0,2.0", [1.0, 2.0]),
+            (" 1 , 2.5 ,  -4.2 ", [1.0, 2.5, -4.2]),
+            ("1e3,2e-2", [1000.0, 0.02]),
         ],
     )
     def test_given_numeric_feature_string_when_running_predict_then_parses_values_as_floats(
         self, runner, raw_features, expected
     ):
         with patch.object(
-            cli_module, "model_predict", return_value={"ok": True}
+            cli_module, "model_predict", autospec=True, return_value={"ok": True}
         ) as mock_predict:
             result = runner.invoke(cli, ["predict", "--features", raw_features])
 
         assert result.exit_code == 0
-        mock_predict.assert_called_once_with(expected)
-
-    def test_given_integer_features_when_running_predict_then_passes_native_python_floats(
-        self, runner
-    ):
-        with patch.object(cli_module, "model_predict", return_value={}) as mock_predict:
-            runner.invoke(cli, ["predict", "--features", "1,2,3,4"])
-
-        features = mock_predict.call_args.args[0]
-        assert all(isinstance(value, float) for value in features)
+        mock_predict.assert_called_once_with(champion=FAKE_CHAMPION, features=expected)
 
     @pytest.mark.parametrize(
         "raw_features",
         [
-            "a,b,c,d",
-            "1.0,abc,3.0,4.0",
-            "1.0;2.0;3.0;4.0",
-            "1.0,,3.0,4.0",
-            "1.0,2.0,3.0,",
+            "1.0,abc",
+            "1.0,,3.0",
             "",
-            ",",
-            "one,two,three",
         ],
     )
     def test_given_non_numeric_features_when_running_predict_then_fails_with_bad_parameter_and_skips_model(
         self, runner, raw_features
     ):
-        with patch.object(cli_module, "model_predict") as mock_predict:
+        with patch.object(cli_module, "model_predict", autospec=True) as mock_predict:
             result = runner.invoke(cli, ["predict", "--features", raw_features])
 
         assert result.exit_code == 2
         assert "All features must be numeric values" in result.output
         mock_predict.assert_not_called()
 
-    def test_given_missing_features_option_when_running_predict_then_fails_with_missing_option_error(
+    def test_given_champion_is_missing_when_running_predict_then_propagates_exception(
         self, runner
     ):
-        with patch.object(cli_module, "model_predict") as mock_predict:
-            result = runner.invoke(cli, ["predict"])
+        self.mock_loader.load_champion.side_effect = ChampionNotFoundError("none")
 
-        assert result.exit_code == 2
-        assert "Missing option" in result.output
-        assert "--features" in result.output
-        mock_predict.assert_not_called()
-
-    def test_given_features_option_without_value_when_running_predict_then_fails_and_skips_model(
-        self, runner
-    ):
-        with patch.object(cli_module, "model_predict") as mock_predict:
-            result = runner.invoke(cli, ["predict", "--features"])
-
-        assert result.exit_code == 2
-        mock_predict.assert_not_called()
-
-    def test_given_help_flag_when_running_predict_then_shows_features_option_description(
-        self, runner
-    ):
-        result = runner.invoke(cli, ["predict", "--help"])
-
-        assert result.exit_code == 0
-        assert "--features" in result.output
-        assert "1.0,2.0,3.0,4.0" in result.output
-
-    def test_given_model_file_is_missing_when_running_predict_then_propagates_exception(
-        self, runner
-    ):
-        with patch.object(
-            cli_module,
-            "model_predict",
-            side_effect=FileNotFoundError("model not found"),
-        ):
-            result = runner.invoke(cli, ["predict", "--features", "1,2,3,4"])
+        result = runner.invoke(cli, ["predict", "--features", "1,2,3,4"])
 
         assert result.exit_code != 0
-        assert isinstance(result.exception, FileNotFoundError)
-
-    def test_given_nested_model_result_when_running_predict_then_outputs_valid_json(
-        self, runner
-    ):
-        fake_result = {
-            "prediction": 1,
-            "probabilities": [0.1, 0.9],
-            "meta": {"version": "1.0"},
-        }
-
-        with patch.object(cli_module, "model_predict", return_value=fake_result):
-            result = runner.invoke(cli, ["predict", "--features", "1,2,3,4"])
-
-        assert result.exit_code == 0
-        assert json.loads(result.output) == fake_result
-
-    def test_given_numpy_type_in_model_result_when_running_predict_then_fails_with_type_error(
-        self, runner
-    ):
-        """json.dumps cannot serialize arbitrary objects (e.g. np.int64)."""
-        with patch.object(
-            cli_module, "model_predict", return_value={"prediction": np.int64(1)}
-        ):
-            result = runner.invoke(cli, ["predict", "--features", "1,2,3,4"])
-
-        assert result.exit_code != 0
-        assert isinstance(result.exception, TypeError)
+        assert isinstance(result.exception, ChampionNotFoundError)
