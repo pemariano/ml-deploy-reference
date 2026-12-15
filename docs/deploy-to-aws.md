@@ -27,7 +27,7 @@ Nothing is ever deployed automatically: no push, merge or pull request touches A
 | CloudWatch log group `/aws/lambda/mlops-model` | Lambda, on first invocation | Function logs |
 | OIDC provider and role `github-actions-mlops-deploy` (Path B only) | `scripts/setup_github_oidc.sh` | Lets GitHub Actions deploy without access keys |
 
-An idle Lambda function costs nothing, but **the MLflow server does not**: the EC2 instance and the RDS database are billed for every hour they exist, and they keep existing until you destroy them. The images in ECR, the bucket and the logs cost a little too. The destroy step removes all of it, so deploy, try it and destroy in the same session. See [Clean up](#7-clean-up).
+An idle Lambda function costs nothing, but **the MLflow server does not**: the EC2 instance and the RDS database are billed for every hour they exist, and they keep existing until you destroy them: about US$ 0.04 per hour, or US$ 30 per month if forgotten (see [costs.md](costs.md)). The images in ECR, the bucket and the logs cost a little too. The destroy step removes all of it, so deploy, try it and destroy in the same session. See [Clean up](#7-clean-up).
 
 ## 1. Prerequisites
 

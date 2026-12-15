@@ -170,7 +170,7 @@ make retrain        # trains new candidates and swaps the champion, no image bui
 make destroy        # deletes everything it created
 ```
 
-An idle Lambda function costs nothing, but the MLflow server (EC2) and its database (RDS) are billed for every hour they exist, so deploy, try it and destroy in the same session. The first deploy takes about 15 to 20 minutes. The guide explains the costs and how to set a budget alert first.
+An idle Lambda function costs nothing, but the MLflow server (EC2) and its database (RDS) are billed for every hour they exist (about US$ 0.04 per hour in `us-east-1`, see [docs/costs.md](docs/costs.md)), so deploy, try it and destroy in the same session. The first deploy takes about 15 to 20 minutes. The guide explains the costs and how to set a budget alert first.
 
 ## Project structure
 
